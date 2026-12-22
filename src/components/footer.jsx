@@ -5,30 +5,35 @@ import { REVISION } from 'three';
 
 export function Footer() {
 	return (
-		<footer>
-			<a class="item" target="_blank" href="https://threejs.org/">
-				three.js r{REVISION}
-			</a>
-
-			<span class="separator" aria-hidden="true">
-				|
-			</span>
-
-			<a
-				class="item"
-				target="_blank"
-				href="https://github.com/donmccurdy/three-gltf-viewer/issues/new"
-			>
-				help & feedback
-			</a>
-
-			<span class="separator" aria-hidden="true">
-				|
-			</span>
-
-			<a class="item" target="_blank" href="https://github.com/donmccurdy/three-gltf-viewer">
-				github
-			</a>
-		</footer>
+		<div>
+			<p>
+				<a target="_blank" rel="noopener" href="https://github.com/DukyyMan/Model-Lighter">
+					Model Lighter
+				</a>
+				{' · '}
+				<a
+					target="_blank"
+					rel="noopener"
+					href="https://github.com/DukyyMan/Model-Lighter/issues"
+				>
+					Report a problem
+				</a>
+			</p>
+			<p>
+				Based on{' '}
+				<a
+					target="_blank"
+					rel="noopener"
+					href="https://github.com/donmccurdy/three-gltf-viewer"
+				>
+					three-gltf-viewer
+				</a>{' '}
+				by Don McCurdy. Built with{' '}
+				<a target="_blank" rel="noopener" href="https://threejs.org/">
+					three.js r{REVISION}
+				</a>
+				.
+			</p>
+		</div>
 	);
 }

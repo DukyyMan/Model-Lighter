@@ -1,7 +1,8 @@
 import { LoaderUtils } from 'three';
-import { validateBytes } from 'gltf-validator';
 import { ValidatorToggle } from './components/validator-toggle';
 import { ValidatorReport } from './components/validator-report';
+import { openDialog } from './ui/dialogs.js';
+import { h } from './ui/dom.js';
 
 const SEVERITY_MAP = ['Errors', 'Warnings', 'Infos', 'Hints'];
 
@@ -31,12 +32,14 @@ export class Validator {
 		// take advantage of THREE.Cache after r90.
 		return fetch(rootFile)
 			.then((response) => response.arrayBuffer())
-			.then((buffer) =>
-				validateBytes(new Uint8Array(buffer), {
+			.then(async (buffer) => {
+				// The validator is large, so it is only loaded once there is something to check.
+				const { validateBytes } = await import('gltf-validator');
+				return validateBytes(new Uint8Array(buffer), {
 					externalResourceFunction: (uri) =>
 						this.resolveExternalResource(uri, rootFile, rootPath, assetMap),
-				}),
-			)
+				});
+			})
 			.then((report) => this.setReport(report, response))
 			.catch((e) => this.setReportException(e));
 	}
@@ -168,13 +171,13 @@ export class Validator {
 	 */
 	setReportException(e) {
 		this.report = null;
-		this.toggleEl.innerHTML = this.toggleTpl({ reportError: e, level: 0 });
+		this.toggleEl.innerHTML = ValidatorToggle({ reportError: e.message || String(e) });
 		this.showToggle();
 		this.bindListeners();
 	}
 
 	bindListeners() {
-		const reportToggleBtn = this.toggleEl.querySelector('.report-toggle');
+		const reportToggleBtn = this.toggleEl.querySelector('.report-toggle-text');
 		reportToggleBtn.addEventListener('click', () => this.showLightbox());
 
 		const reportToggleCloseBtn = this.toggleEl.querySelector('.report-toggle-close');
@@ -194,18 +197,9 @@ export class Validator {
 
 	showLightbox() {
 		if (!this.report) return;
-		const tab = window.open('', '_blank');
-		tab.opener = null;
-		tab.document.body.innerHTML = `
-			<!DOCTYPE html>
-			<title>glTF 2.0 validation report</title>
-			<link href="https://fonts.googleapis.com/css?family=Raleway:300,400" rel="stylesheet">
-			<link rel="stylesheet" href="{{location.protocol}}//{{location.host}}/style.css">
-			<style>
-				body { overflow-y: auto; }
-				html, body { background: #FFFFFF; }
-			</style>
-			${ValidatorReport({ ...this.report, location })}`;
+		const report = h('div');
+		report.innerHTML = ValidatorReport(this.report); // vhtml escapes text from the model.
+		openDialog({ title: 'Validation report', className: 'dialog-report', content: report });
 	}
 }
 
