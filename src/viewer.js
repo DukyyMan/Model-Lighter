@@ -1,25 +1,27 @@
 import {
-	AmbientLight,
 	AnimationMixer,
 	AxesHelper,
 	Box3,
 	Cache,
 	Color,
-	DirectionalLight,
 	GridHelper,
 	HemisphereLight,
+	LinearToneMapping,
 	LoaderUtils,
 	LoadingManager,
+	MeshDepthMaterial,
+	PCFShadowMap,
 	PMREMGenerator,
 	PerspectiveCamera,
 	PointsMaterial,
-	REVISION,
+	RGBADepthPacking,
+	Raycaster,
 	Scene,
 	SkeletonHelper,
+	Triangle,
+	Vector2,
 	Vector3,
 	WebGLRenderer,
-	LinearToneMapping,
-	ACESFilmicToneMapping,
 } from 'three';
 import Stats from 'three/addons/libs/stats.module.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -28,46 +30,49 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-
-import { GUI } from 'dat.gui';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 
 import { environments } from './environments.js';
+import { Backdrop } from './studio/backdrop.js';
+import { LightingRig } from './studio/lighting-rig.js';
+import { RenderPipeline } from './studio/pipeline.js';
+import { installSoftShadows } from './studio/shadows.js';
 
-const DEFAULT_CAMERA = '[default]';
+export const DEFAULT_CAMERA = '[default]';
+
+// Decoders are served with the app (see vite.config.js), so models load offline.
+const asset = (path) => new URL(path, document.baseURI).href;
 
 const MANAGER = new LoadingManager();
-const THREE_PATH = `https://unpkg.com/three@0.${REVISION}.x`;
-const DRACO_LOADER = new DRACOLoader(MANAGER).setDecoderPath(
-	`${THREE_PATH}/examples/jsm/libs/draco/gltf/`,
-);
-const KTX2_LOADER = new KTX2Loader(MANAGER).setTranscoderPath(
-	`${THREE_PATH}/examples/jsm/libs/basis/`,
-);
+const DRACO_LOADER = new DRACOLoader(MANAGER).setDecoderPath(asset('decoders/draco/'));
+const KTX2_LOADER = new KTX2Loader(MANAGER).setTranscoderPath(asset('decoders/basis/'));
 
-const IS_IOS = isIOS();
-
-const Preset = { ASSET_GENERATOR: 'assetgenerator' };
+export const Preset = { ASSET_GENERATOR: 'assetgenerator' };
 
 Cache.enabled = true;
+
+const DEG = Math.PI / 180;
+const _v = new Vector3();
 
 export class Viewer {
 	constructor(el, options) {
 		this.el = el;
 		this.options = options;
 
-		this.lights = [];
 		this.content = null;
 		this.mixer = null;
 		this.clips = [];
-		this.gui = null;
+
+		/** Called with the frame time in seconds before each viewport render. */
+		this.onFrame = null;
+		/** Called after a new model is in place. */
+		this.onContent = null;
+		/** Called with a message when something optional could not be loaded. */
+		this.onWarning = (message) => console.warn(message);
 
 		this.state = {
-			environment:
-				options.preset === Preset.ASSET_GENERATOR
-					? environments.find((e) => e.id === 'footprint-court').name
-					: environments[1].name,
 			background: false,
+			bgColor: '#191919',
 			playbackSpeed: 1.0,
 			actionStates: {},
 			camera: DEFAULT_CAMERA,
@@ -75,103 +80,160 @@ export class Viewer {
 			skeleton: false,
 			grid: false,
 			autoRotate: false,
-
-			// Lights
-			punctualLights: true,
-			exposure: 0.0,
-			toneMapping: LinearToneMapping,
-			ambientIntensity: 0.3,
-			ambientColor: '#FFFFFF',
-			directIntensity: 0.8 * Math.PI, // TODO(#116)
-			directColor: '#FFFFFF',
-			bgColor: '#191919',
-
 			pointSize: 1.0,
+			toneMapping: LinearToneMapping,
 		};
+		this.background = { mode: 'original' };
+		this.ao = { enabled: false, strength: 1 };
 
 		this.prevTime = 0;
+		this.paused = false; // True while an export owns the renderer.
+		this.radius = 1;
+		this.modelSize = new Vector3(1, 1, 1);
+		this.roll = 0;
+		this.frame = null; // { aspect } when the viewport shows a picture frame.
+		this.frameRect = { x: 0, y: 0, width: 1, height: 1 };
+		this.size = { width: 1, height: 1 };
+		this.extraHelpers = [];
 
 		this.stats = new Stats();
 		this.stats.dom.height = '48px';
 		[].forEach.call(this.stats.dom.children, (child) => (child.style.display = ''));
 
 		this.backgroundColor = new Color(this.state.bgColor);
-
 		this.scene = new Scene();
-		this.scene.background = this.backgroundColor;
 
 		const fov = options.preset === Preset.ASSET_GENERATOR ? (0.8 * 180) / Math.PI : 60;
-		const aspect = el.clientWidth / el.clientHeight;
-		this.defaultCamera = new PerspectiveCamera(fov, aspect, 0.01, 1000);
+		this.defaultCamera = new PerspectiveCamera(fov, 1, 0.01, 1000);
 		this.activeCamera = this.defaultCamera;
 		this.scene.add(this.defaultCamera);
 
-		this.renderer = window.renderer = new WebGLRenderer({ antialias: true });
-		this.renderer.setClearColor(0xcccccc);
+		installSoftShadows();
+		// Alpha lets the transparent background mode show through in the viewport.
+		this.renderer = window.renderer = new WebGLRenderer({ antialias: true, alpha: true });
 		this.renderer.setPixelRatio(window.devicePixelRatio);
-		this.renderer.setSize(el.clientWidth, el.clientHeight);
+		this.renderer.shadowMap.enabled = true;
+		this.renderer.shadowMap.type = PCFShadowMap;
 
 		this.pmremGenerator = new PMREMGenerator(this.renderer);
-		this.pmremGenerator.compileEquirectangularShader();
+		this.environmentCache = new Map();
+		this.environmentPending = null;
 
-		this.neutralEnvironment = this.pmremGenerator.fromScene(new RoomEnvironment()).texture;
+		this.rig = new LightingRig(this.scene);
+		this.rig.state.environment =
+			options.preset === Preset.ASSET_GENERATOR
+				? environments.find((e) => e.id === 'footprint-court').name
+				: 'Neutral';
+		if (options.preset === Preset.ASSET_GENERATOR) {
+			this.hemiLight = new HemisphereLight();
+			this.hemiLight.name = 'hemi_light';
+			this.scene.add(this.hemiLight);
+			this.rig.state.lights = [];
+			this.rig.state.ambient.intensity = 0;
+		}
+		this.backdrop = new Backdrop(this.scene);
+		this.pipeline = new RenderPipeline(this);
 
 		this.controls = new OrbitControls(this.defaultCamera, this.renderer.domElement);
 		this.controls.screenSpacePanning = true;
 
 		this.el.appendChild(this.renderer.domElement);
 
-		this.cameraCtrl = null;
-		this.cameraFolder = null;
-		this.animFolder = null;
-		this.animCtrls = [];
-		this.morphFolder = null;
-		this.morphCtrls = [];
 		this.skeletonHelpers = [];
 		this.gridHelper = null;
 		this.axesHelper = null;
 
 		this.addAxesHelper();
-		this.addGUI();
-		if (options.kiosk) this.gui.close();
+
+		this.updateLights();
+		this.updateEnvironment();
 
 		this.animate = this.animate.bind(this);
 		requestAnimationFrame(this.animate);
-		window.addEventListener('resize', this.resize.bind(this), false);
+		new ResizeObserver(() => this.resize()).observe(this.el);
+		this.resize();
 	}
 
 	animate(time) {
 		requestAnimationFrame(this.animate);
 
 		const dt = (time - this.prevTime) / 1000;
-
-		this.controls.update();
-		this.stats.update();
-		this.mixer && this.mixer.update(dt);
-		this.render();
-
 		this.prevTime = time;
+		if (this.paused) return;
+
+		// Embedded cameras are driven by the file, not by the mouse.
+		if (this.activeCamera === this.defaultCamera) this.controls.update(dt);
+		if (this.roll) this.defaultCamera.rotateZ(this.roll * DEG);
+		this.stats.update();
+		const wasPlaying = this.isModelAnimating;
+		if (!(this.onFrame && this.onFrame(dt)) && this.mixer) this.mixer.update(dt);
+		if (wasPlaying) this.rig.invalidateShadows();
+		this.render();
+	}
+
+	/** True when the model may have changed shape since the last frame. */
+	get isModelAnimating() {
+		return Boolean(this.mixer && this.mixer.stats.actions.inUse > 0);
 	}
 
 	render() {
-		this.renderer.render(this.scene, this.activeCamera);
+		this.pipeline.renderViewport(this.ao);
 		if (this.state.grid) {
-			this.axesCamera.position.copy(this.defaultCamera.position);
+			this.axesCamera.position.copy(this.defaultCamera.position).sub(this.controls.target);
 			this.axesCamera.lookAt(this.axesScene.position);
 			this.axesRenderer.render(this.axesScene, this.axesCamera);
 		}
 	}
 
 	resize() {
-		const { clientHeight, clientWidth } = this.el.parentElement;
+		const { clientHeight, clientWidth } = this.el;
+		if (!clientWidth || !clientHeight) return;
 
-		this.defaultCamera.aspect = clientWidth / clientHeight;
-		this.defaultCamera.updateProjectionMatrix();
+		this.size = { width: clientWidth, height: clientHeight };
+		this.renderer.setPixelRatio(window.devicePixelRatio);
 		this.renderer.setSize(clientWidth, clientHeight);
+		this.updateFraming();
+		if (!this.paused) this.render();
+	}
 
-		this.axesCamera.aspect = this.axesDiv.clientWidth / this.axesDiv.clientHeight;
-		this.axesCamera.updateProjectionMatrix();
-		this.axesRenderer.setSize(this.axesDiv.clientWidth, this.axesDiv.clientHeight);
+	/**
+	 * Shows the picture frame for an output aspect ratio, or fills the viewport
+	 * when `frame` is null. The camera's field of view always applies to the
+	 * frame, so what is inside it is exactly what an export contains.
+	 */
+	setFrame(frame) {
+		this.frame = frame;
+		this.updateFraming();
+	}
+
+	updateFraming() {
+		const { width, height } = this.size;
+		let rect = { x: 0, y: 0, width, height };
+		if (this.frame) {
+			// Room for the tools beside the frame and its size above it.
+			const x = Math.min(54, width / 8);
+			const y = Math.min(28, height / 8);
+			const w = Math.max(1, Math.min(width - x * 2, (height - y * 2) * this.frame.aspect));
+			const h = w / this.frame.aspect;
+			rect = { x: (width - w) / 2, y: (height - h) / 2, width: w, height: h };
+		}
+		this.frameRect = rect;
+
+		const camera = this.activeCamera;
+		if (camera.isPerspectiveCamera) {
+			camera.aspect = rect.width / rect.height;
+		} else {
+			const h = (camera.top - camera.bottom) / 2;
+			camera.left = (-h * rect.width) / rect.height;
+			camera.right = -camera.left;
+		}
+		if (this.frame) {
+			camera.setViewOffset(rect.width, rect.height, -rect.x, -rect.y, width, height);
+		} else {
+			camera.clearViewOffset();
+		}
+		camera.updateProjectionMatrix();
+		this.onFraming?.(rect);
 	}
 
 	load(url, rootPath, assetMap) {
@@ -179,6 +241,8 @@ export class Viewer {
 
 		// Load.
 		return new Promise((resolve, reject) => {
+			const blobURLs = [];
+
 			// Intercept and override relative URLs.
 			MANAGER.setURLModifier((url, path) => {
 				// URIs in a glTF file may be escaped, or not. Assume that assetMap is
@@ -206,35 +270,41 @@ export class Viewer {
 				.setKTX2Loader(KTX2_LOADER.detectSupport(this.renderer))
 				.setMeshoptDecoder(MeshoptDecoder);
 
-			const blobURLs = [];
+			const cleanup = () => blobURLs.forEach((url) => URL.revokeObjectURL(url));
 
 			loader.load(
 				url,
 				(gltf) => {
-					window.VIEWER.json = gltf;
+					cleanup();
+					try {
+						window.VIEWER.json = gltf;
 
-					const scene = gltf.scene || gltf.scenes[0];
-					const clips = gltf.animations || [];
+						const scene = gltf.scene || gltf.scenes[0];
+						const clips = gltf.animations || [];
 
-					if (!scene) {
-						// Valid, but not supported by this viewer.
-						throw new Error(
-							'This model contains no scene, and cannot be viewed here. However,' +
-								' it may contain individual 3D resources.',
-						);
+						if (!scene) {
+							// Valid, but not supported by this viewer.
+							throw new Error(
+								'This model contains no scene, and cannot be viewed here. However,' +
+									' it may contain individual 3D resources.',
+							);
+						}
+
+						this.setContent(scene, clips);
+
+						// See: https://github.com/google/draco/issues/349
+						// DRACOLoader.releaseDecoderModule();
+
+						resolve(gltf);
+					} catch (error) {
+						reject(error);
 					}
-
-					this.setContent(scene, clips);
-
-					blobURLs.forEach(URL.revokeObjectURL);
-
-					// See: https://github.com/google/draco/issues/349
-					// DRACOLoader.releaseDecoderModule();
-
-					resolve(gltf);
 				},
 				undefined,
-				reject,
+				(error) => {
+					cleanup();
+					reject(error);
+				},
 			);
 		});
 	}
@@ -249,68 +319,81 @@ export class Viewer {
 		object.updateMatrixWorld(); // donmccurdy/three-gltf-viewer#330
 
 		const box = new Box3().setFromObject(object);
-		const size = box.getSize(new Vector3()).length();
+		if (box.isEmpty()) box.set(new Vector3(-0.5, -0.5, -0.5), new Vector3(0.5, 0.5, 0.5));
+		const size = box.getSize(this.modelSize).length() || 1;
 		const center = box.getCenter(new Vector3());
+		this.radius = size / 2;
 
-		this.controls.reset();
+		object.position.sub(center);
 
-		object.position.x -= center.x;
-		object.position.y -= center.y;
-		object.position.z -= center.z;
-
-		this.controls.maxDistance = size * 10;
+		this.controls.maxDistance = size * 50;
 
 		this.defaultCamera.near = size / 100;
-		this.defaultCamera.far = size * 100;
-		this.defaultCamera.updateProjectionMatrix();
+		this.defaultCamera.far = size * 200;
 
+		this.roll = 0;
+		this.controls.target.set(0, 0, 0);
 		if (this.options.cameraPosition) {
 			this.defaultCamera.position.fromArray(this.options.cameraPosition);
-			this.defaultCamera.lookAt(new Vector3());
 		} else {
-			this.defaultCamera.position.copy(center);
-			this.defaultCamera.position.x += size / 2.0;
-			this.defaultCamera.position.y += size / 5.0;
-			this.defaultCamera.position.z += size / 2.0;
-			this.defaultCamera.lookAt(center);
+			this.defaultCamera.position.set(size / 2, size / 5, size / 2);
 		}
+		this.defaultCamera.lookAt(this.controls.target);
+		this.defaultCamera.updateProjectionMatrix();
+		this.defaultFov ??= this.defaultCamera.fov;
+		this.defaultCamera.fov = this.defaultFov;
 
-		this.setCamera(DEFAULT_CAMERA);
-
-		this.axesCamera.position.copy(this.defaultCamera.position);
-		this.axesCamera.lookAt(this.axesScene.position);
 		this.axesCamera.near = size / 100;
-		this.axesCamera.far = size * 100;
+		this.axesCamera.far = size * 200;
 		this.axesCamera.updateProjectionMatrix();
 		this.axesCorner.scale.set(size, size, size);
 
 		this.controls.saveState();
+		this.homePose = this.getPose();
 
 		this.scene.add(object);
 		this.content = object;
 
-		this.state.punctualLights = true;
-
+		let hasLights = false;
+		const anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
 		this.content.traverse((node) => {
-			if (node.isLight) {
-				this.state.punctualLights = false;
+			if (node.isLight) hasLights = true;
+			if (node.isMesh) prepareShadows(node);
+		});
+		traverseMaterials(this.content, (material) => {
+			for (const key in material) {
+				// Keeps textures sharp on surfaces seen at a shallow angle.
+				if (material[key]?.isTexture) material[key].anisotropy = anisotropy;
 			}
 		});
+		// Models that bring their own lights are shown with those.
+		this.rig.state.enabled = !hasLights;
 
 		this.setClips(clips);
-
+		this.nameParts();
+		this.setCamera(DEFAULT_CAMERA);
+		this.updateBounds();
 		this.updateLights();
-		this.updateGUI();
 		this.updateEnvironment();
 		this.updateDisplay();
 
 		window.VIEWER.scene = this.content;
 
 		this.printGraph(this.content);
+		this.onContent?.();
+	}
+
+	updateBounds() {
+		this.rig.setBounds({
+			radius: this.radius,
+			height: this.modelSize.y,
+			floorY: -this.modelSize.y / 2,
+			animated: this.clips.length > 0,
+		});
 	}
 
 	printGraph(node) {
-		console.group(' <' + node.type + '> ' + node.name);
+		console.groupCollapsed(' <' + node.type + '> ' + node.name);
 		node.children.forEach((child) => this.printGraph(child));
 		console.groupEnd();
 	}
@@ -326,9 +409,25 @@ export class Viewer {
 		}
 
 		this.clips = clips;
+		this.state.actionStates = {};
 		if (!clips.length) return;
 
 		this.mixer = new AnimationMixer(this.content);
+		this.mixer.timeScale = this.state.playbackSpeed;
+		clips.forEach((clip, i) => {
+			clip.name = `${i + 1}. ${clip.name}`;
+			// Autoplay the first clip.
+			this.setClipPlaying(clip, i === 0);
+		});
+	}
+
+	setClipPlaying(clip, playing) {
+		const action = this.mixer.clipAction(clip);
+		action.setEffectiveTimeScale(1);
+		if (playing) action.play();
+		else action.stop();
+		this.state.actionStates[clip.name] = playing;
+		this.rig.invalidateShadows();
 	}
 
 	playAllClips() {
@@ -338,132 +437,146 @@ export class Viewer {
 		});
 	}
 
+	/** Poses the model's own animation at an exact time. */
+	setModelTime(time) {
+		if (!this.mixer) return;
+		this.mixer.setTime(time);
+		this.rig.invalidateShadows();
+	}
+
+	/** Lists the cameras and morph targets that the file provides. */
+	nameParts() {
+		this.cameras = [];
+		this.morphMeshes = [];
+		this.meshes = [];
+		this.content.traverse((node) => {
+			if (node.isMesh) this.meshes.push(node);
+			if (node.geometry && node.morphTargetInfluences?.length) this.morphMeshes.push(node);
+			if (node.isCamera) {
+				node.name = node.name || `VIEWER__camera_${this.cameras.length + 1}`;
+				this.cameras.push(node);
+			}
+		});
+	}
+
 	/**
 	 * @param {string} name
 	 */
 	setCamera(name) {
-		if (name === DEFAULT_CAMERA) {
-			this.controls.enabled = true;
-			this.activeCamera = this.defaultCamera;
+		const camera = this.cameras.find((node) => node.name === name);
+		this.state.camera = camera ? name : DEFAULT_CAMERA;
+		this.activeCamera = camera || this.defaultCamera;
+		this.controls.enabled = !camera;
+		this.updateFraming();
+	}
+
+	/** Applies the state of the lighting rig. */
+	updateLights() {
+		const { state } = this.rig;
+		if (this.hemiLight) this.hemiLight.visible = state.enabled;
+		this.renderer.toneMapping = Number(this.state.toneMapping);
+		this.renderer.toneMappingExposure = Math.pow(2, state.exposure);
+		this.scene.environmentIntensity = state.envIntensity;
+		this.scene.environmentRotation.y = this.scene.backgroundRotation.y =
+			state.envRotation * DEG;
+		this.scene.backgroundIntensity = state.envIntensity;
+		this.rig.apply();
+	}
+
+	/** Loads the selected environment. Resolves once it is in place. */
+	updateEnvironment() {
+		const { state } = this.rig;
+		const environment =
+			environments.find((entry) => entry.name === state.environment) || environments[1];
+
+		const pending = this.getEnvironmentMap(environment)
+			.catch((error) => {
+				console.error(error);
+				if (state.environment === environment.name) {
+					state.environment = 'Neutral';
+					this.onWarning(
+						`The “${environment.name}” environment could not be loaded, so Neutral is used instead.`,
+					);
+				}
+				return this.getEnvironmentMap(environments[1]);
+			})
+			.then((envMap) => {
+				if (this.environmentPending !== pending) return; // Superseded by a later choice.
+				this.scene.environment = envMap;
+				this.environmentPending = null;
+				this.updateLights();
+				this.updateBackground();
+			});
+		this.environmentPending = pending;
+		return pending;
+	}
+
+	/** @return {Promise<Texture|null>} */
+	getEnvironmentMap(environment) {
+		const { id, path, format, create } = environment;
+		if (!id) return Promise.resolve(null);
+		if (this.environmentCache.has(id)) return this.environmentCache.get(id);
+
+		let promise;
+		if (create) {
+			const scene = create();
+			promise = Promise.resolve(this.pmremGenerator.fromScene(scene).texture);
+			scene.dispose?.();
 		} else {
-			this.controls.enabled = false;
-			this.content.traverse((node) => {
-				if (node.isCamera && node.name === name) {
-					this.activeCamera = node;
+			const loader = format === '.exr' ? new EXRLoader() : new RGBELoader();
+			promise = loader
+				.loadAsync(path.includes('://') ? path : asset(path))
+				.then((texture) => {
+					const envMap = this.pmremGenerator.fromEquirectangular(texture).texture;
+					texture.dispose();
+					return envMap;
+				});
+			promise.catch(() => this.environmentCache.delete(id)); // Allow a retry.
+		}
+		this.environmentCache.set(id, promise);
+		return promise;
+	}
+
+	/** Resolves when everything that affects the picture has finished loading. */
+	async whenReady() {
+		while (this.environmentPending) await this.environmentPending;
+		const images = new Set();
+		if (this.content) {
+			traverseMaterials(this.content, (material) => {
+				for (const key in material) {
+					const image = material[key]?.isTexture && material[key].image;
+					if (image && image.decode) images.add(image);
 				}
 			});
 		}
-	}
-
-	updateLights() {
-		const state = this.state;
-		const lights = this.lights;
-
-		if (state.punctualLights && !lights.length) {
-			this.addLights();
-		} else if (!state.punctualLights && lights.length) {
-			this.removeLights();
-		}
-
-		this.renderer.toneMapping = Number(state.toneMapping);
-		this.renderer.toneMappingExposure = Math.pow(2, state.exposure);
-
-		if (lights.length === 2) {
-			lights[0].intensity = state.ambientIntensity;
-			lights[0].color.set(state.ambientColor);
-			lights[1].intensity = state.directIntensity;
-			lights[1].color.set(state.directColor);
-		}
-	}
-
-	addLights() {
-		const state = this.state;
-
-		if (this.options.preset === Preset.ASSET_GENERATOR) {
-			const hemiLight = new HemisphereLight();
-			hemiLight.name = 'hemi_light';
-			this.scene.add(hemiLight);
-			this.lights.push(hemiLight);
-			return;
-		}
-
-		const light1 = new AmbientLight(state.ambientColor, state.ambientIntensity);
-		light1.name = 'ambient_light';
-		this.defaultCamera.add(light1);
-
-		const light2 = new DirectionalLight(state.directColor, state.directIntensity);
-		light2.position.set(0.5, 0, 0.866); // ~60º
-		light2.name = 'main_light';
-		this.defaultCamera.add(light2);
-
-		this.lights.push(light1, light2);
-	}
-
-	removeLights() {
-		this.lights.forEach((light) => light.parent.remove(light));
-		this.lights.length = 0;
-	}
-
-	updateEnvironment() {
-		const environment = environments.filter(
-			(entry) => entry.name === this.state.environment,
-		)[0];
-
-		this.getCubeMapTexture(environment).then(({ envMap }) => {
-			this.scene.environment = envMap;
-			this.scene.background = this.state.background ? envMap : this.backgroundColor;
-		});
-	}
-
-	getCubeMapTexture(environment) {
-		const { id, path } = environment;
-
-		// neutral (THREE.RoomEnvironment)
-		if (id === 'neutral') {
-			return Promise.resolve({ envMap: this.neutralEnvironment });
-		}
-
-		// none
-		if (id === '') {
-			return Promise.resolve({ envMap: null });
-		}
-
-		return new Promise((resolve, reject) => {
-			new EXRLoader().load(
-				path,
-				(texture) => {
-					const envMap = this.pmremGenerator.fromEquirectangular(texture).texture;
-					this.pmremGenerator.dispose();
-
-					resolve({ envMap });
-				},
-				undefined,
-				reject,
-			);
-		});
+		await Promise.all([...images].map((image) => image.decode().catch(() => {})));
 	}
 
 	updateDisplay() {
-		if (this.skeletonHelpers.length) {
-			this.skeletonHelpers.forEach((helper) => this.scene.remove(helper));
+		this.skeletonHelpers.forEach((helper) => {
+			this.scene.remove(helper);
+			helper.dispose();
+		});
+		this.skeletonHelpers.length = 0;
+
+		if (this.content) {
+			traverseMaterials(this.content, (material) => {
+				material.wireframe = this.state.wireframe;
+
+				if (material instanceof PointsMaterial) {
+					material.size = this.state.pointSize;
+				}
+			});
+
+			this.content.traverse((node) => {
+				if (node.geometry && node.skeleton && this.state.skeleton) {
+					const helper = new SkeletonHelper(node.skeleton.bones[0].parent);
+					helper.material.linewidth = 3;
+					this.scene.add(helper);
+					this.skeletonHelpers.push(helper);
+				}
+			});
 		}
-
-		traverseMaterials(this.content, (material) => {
-			material.wireframe = this.state.wireframe;
-
-			if (material instanceof PointsMaterial) {
-				material.size = this.state.pointSize;
-			}
-		});
-
-		this.content.traverse((node) => {
-			if (node.geometry && node.skeleton && this.state.skeleton) {
-				const helper = new SkeletonHelper(node.skeleton.bones[0].parent);
-				helper.material.linewidth = 3;
-				this.scene.add(helper);
-				this.skeletonHelpers.push(helper);
-			}
-		});
 
 		if (this.state.grid !== Boolean(this.gridHelper)) {
 			if (this.state.grid) {
@@ -481,12 +594,142 @@ export class Viewer {
 				this.axesRenderer.clear();
 			}
 		}
+		this.axesDiv.style.display = this.state.grid ? '' : 'none';
 
 		this.controls.autoRotate = this.state.autoRotate;
 	}
 
 	updateBackground() {
 		this.backgroundColor.set(this.state.bgColor);
+		const original =
+			this.state.background && this.scene.environment
+				? this.scene.environment
+				: this.backgroundColor;
+		this.backdrop.apply(this.background, original);
+		this.el.classList.toggle('is-transparent', this.backdrop.transparent);
+	}
+
+	/** Everything in the scene that is for editing only. */
+	get editorObjects() {
+		return [
+			this.rig.helpers,
+			this.gridHelper,
+			this.axesHelper,
+			...this.skeletonHelpers,
+			...this.extraHelpers,
+		].filter(Boolean);
+	}
+
+	/** Hides editing aids. Returns a function that brings them back. */
+	hideEditorObjects() {
+		const hidden = this.editorObjects.filter((object) => object.visible);
+		hidden.forEach((object) => (object.visible = false));
+		return () => hidden.forEach((object) => (object.visible = true));
+	}
+
+	/**
+	 * Three.js sizes points relative to the canvas. Rescales them for a render of
+	 * another height. Returns a function that undoes it.
+	 */
+	scalePoints(height) {
+		const factor = height / (this.frameRect.height * this.renderer.getPixelRatio());
+		const materials = new Set();
+		if (this.content) {
+			traverseMaterials(this.content, (material) => {
+				if (material.isPointsMaterial) materials.add(material);
+			});
+		}
+		materials.forEach((material) => (material.size *= factor));
+		return () => materials.forEach((material) => (material.size /= factor));
+	}
+
+	/****************************************************************************
+	 * Camera
+	 */
+
+	/** The free camera as plain data: { position, target, fov, roll }. */
+	getPose() {
+		return {
+			position: this.defaultCamera.position.toArray(),
+			target: this.controls.target.toArray(),
+			fov: this.defaultCamera.fov,
+			roll: this.roll,
+		};
+	}
+
+	setPose({ position, target, fov, roll = 0 }) {
+		const camera = this.defaultCamera;
+		camera.position.fromArray(position);
+		this.controls.target.fromArray(target);
+		this.roll = roll;
+		camera.lookAt(this.controls.target);
+		if (roll) camera.rotateZ(roll * DEG);
+		if (fov !== camera.fov) {
+			camera.fov = fov;
+			camera.updateProjectionMatrix();
+		}
+	}
+
+	/** Finds the point on the model under a screen position. */
+	pick(clientX, clientY) {
+		if (!this.content) return null;
+		this.scene.updateMatrixWorld();
+		this.content.traverse((node) => {
+			// Three.js caches these, but animation moves them.
+			if (node.isSkinnedMesh) {
+				node.computeBoundingSphere();
+				node.computeBoundingBox();
+			}
+		});
+		const hit = this.raycaster(clientX, clientY)
+			.intersectObject(this.content, true)
+			.find(({ object }) => object.isMesh && object.visible);
+		if (!hit) return null;
+
+		const point = { position: hit.point.toArray(), mesh: -1 };
+		if (hit.face && !hit.object.isInstancedMesh && !hit.object.isBatchedMesh) {
+			// Remember where on the surface this is, so it can be followed as it moves.
+			const { a, b, c } = hit.face;
+			const corners = [a, b, c].map((i) =>
+				hit.object.localToWorld(hit.object.getVertexPosition(i, new Vector3())),
+			);
+			const weights = Triangle.getBarycoord(hit.point, ...corners, new Vector3());
+			if (weights) {
+				point.mesh = this.meshes.indexOf(hit.object);
+				point.vertices = [a, b, c];
+				point.weights = weights.toArray();
+			}
+		}
+		return point;
+	}
+
+	/** Current world position of a picked point, following animation. */
+	resolvePoint(point, target = new Vector3()) {
+		const mesh = this.meshes?.[point.mesh];
+		const count = mesh?.geometry.attributes.position.count;
+		if (!mesh || point.vertices.some((i) => i >= count))
+			return target.fromArray(point.position);
+		mesh.updateWorldMatrix(true, false);
+		if (mesh.skeleton) {
+			mesh.skeleton.bones.forEach((bone) => bone.updateWorldMatrix(true, false));
+		}
+		target.set(0, 0, 0);
+		point.vertices.forEach((index, i) => {
+			target.addScaledVector(mesh.getVertexPosition(index, _v), point.weights[i]);
+		});
+		return mesh.localToWorld(target);
+	}
+
+	raycaster(clientX, clientY) {
+		const rect = this.renderer.domElement.getBoundingClientRect();
+		const pointer = new Vector2(
+			((clientX - rect.left) / rect.width) * 2 - 1,
+			-((clientY - rect.top) / rect.height) * 2 + 1,
+		);
+		const raycaster = new Raycaster();
+		this.activeCamera.updateMatrixWorld();
+		raycaster.setFromCamera(pointer, this.activeCamera);
+		return raycaster;
 	}
 
 	/**
@@ -502,177 +745,19 @@ export class Viewer {
 		const { clientWidth, clientHeight } = this.axesDiv;
 
 		this.axesScene = new Scene();
-		this.axesCamera = new PerspectiveCamera(50, clientWidth / clientHeight, 0.1, 10);
+		this.axesCamera = new PerspectiveCamera(50, clientWidth / clientHeight || 1, 0.1, 10);
 		this.axesScene.add(this.axesCamera);
 
 		this.axesRenderer = new WebGLRenderer({ alpha: true });
 		this.axesRenderer.setPixelRatio(window.devicePixelRatio);
-		this.axesRenderer.setSize(this.axesDiv.clientWidth, this.axesDiv.clientHeight);
+		this.axesRenderer.setSize(clientWidth, clientHeight);
 
 		this.axesCamera.up = this.defaultCamera.up;
 
 		this.axesCorner = new AxesHelper(5);
 		this.axesScene.add(this.axesCorner);
 		this.axesDiv.appendChild(this.axesRenderer.domElement);
-	}
-
-	addGUI() {
-		const gui = (this.gui = new GUI({
-			autoPlace: false,
-			width: 260,
-			hideable: true,
-		}));
-
-		// Display controls.
-		const dispFolder = gui.addFolder('Display');
-		const envBackgroundCtrl = dispFolder.add(this.state, 'background');
-		envBackgroundCtrl.onChange(() => this.updateEnvironment());
-		const autoRotateCtrl = dispFolder.add(this.state, 'autoRotate');
-		autoRotateCtrl.onChange(() => this.updateDisplay());
-		const wireframeCtrl = dispFolder.add(this.state, 'wireframe');
-		wireframeCtrl.onChange(() => this.updateDisplay());
-		const skeletonCtrl = dispFolder.add(this.state, 'skeleton');
-		skeletonCtrl.onChange(() => this.updateDisplay());
-		const gridCtrl = dispFolder.add(this.state, 'grid');
-		gridCtrl.onChange(() => this.updateDisplay());
-		dispFolder.add(this.controls, 'screenSpacePanning');
-		const pointSizeCtrl = dispFolder.add(this.state, 'pointSize', 1, 16);
-		pointSizeCtrl.onChange(() => this.updateDisplay());
-		const bgColorCtrl = dispFolder.addColor(this.state, 'bgColor');
-		bgColorCtrl.onChange(() => this.updateBackground());
-
-		// Lighting controls.
-		const lightFolder = gui.addFolder('Lighting');
-		const envMapCtrl = lightFolder.add(
-			this.state,
-			'environment',
-			environments.map((env) => env.name),
-		);
-		envMapCtrl.onChange(() => this.updateEnvironment());
-		[
-			lightFolder.add(this.state, 'toneMapping', {
-				Linear: LinearToneMapping,
-				'ACES Filmic': ACESFilmicToneMapping,
-			}),
-			lightFolder.add(this.state, 'exposure', -10, 10, 0.01),
-			lightFolder.add(this.state, 'punctualLights').listen(),
-			lightFolder.add(this.state, 'ambientIntensity', 0, 2),
-			lightFolder.addColor(this.state, 'ambientColor'),
-			lightFolder.add(this.state, 'directIntensity', 0, 4), // TODO(#116)
-			lightFolder.addColor(this.state, 'directColor'),
-		].forEach((ctrl) => ctrl.onChange(() => this.updateLights()));
-
-		// Animation controls.
-		this.animFolder = gui.addFolder('Animation');
-		this.animFolder.domElement.style.display = 'none';
-		const playbackSpeedCtrl = this.animFolder.add(this.state, 'playbackSpeed', 0, 1);
-		playbackSpeedCtrl.onChange((speed) => {
-			if (this.mixer) this.mixer.timeScale = speed;
-		});
-		this.animFolder.add({ playAll: () => this.playAllClips() }, 'playAll');
-
-		// Morph target controls.
-		this.morphFolder = gui.addFolder('Morph Targets');
-		this.morphFolder.domElement.style.display = 'none';
-
-		// Camera controls.
-		this.cameraFolder = gui.addFolder('Cameras');
-		this.cameraFolder.domElement.style.display = 'none';
-
-		// Stats.
-		const perfFolder = gui.addFolder('Performance');
-		const perfLi = document.createElement('li');
-		this.stats.dom.style.position = 'static';
-		perfLi.appendChild(this.stats.dom);
-		perfLi.classList.add('gui-stats');
-		perfFolder.__ul.appendChild(perfLi);
-
-		const guiWrap = document.createElement('div');
-		this.el.appendChild(guiWrap);
-		guiWrap.classList.add('gui-wrap');
-		guiWrap.appendChild(gui.domElement);
-		gui.open();
-	}
-
-	updateGUI() {
-		this.cameraFolder.domElement.style.display = 'none';
-
-		this.morphCtrls.forEach((ctrl) => ctrl.remove());
-		this.morphCtrls.length = 0;
-		this.morphFolder.domElement.style.display = 'none';
-
-		this.animCtrls.forEach((ctrl) => ctrl.remove());
-		this.animCtrls.length = 0;
-		this.animFolder.domElement.style.display = 'none';
-
-		const cameraNames = [];
-		const morphMeshes = [];
-		this.content.traverse((node) => {
-			if (node.geometry && node.morphTargetInfluences) {
-				morphMeshes.push(node);
-			}
-			if (node.isCamera) {
-				node.name = node.name || `VIEWER__camera_${cameraNames.length + 1}`;
-				cameraNames.push(node.name);
-			}
-		});
-
-		if (cameraNames.length) {
-			this.cameraFolder.domElement.style.display = '';
-			if (this.cameraCtrl) this.cameraCtrl.remove();
-			const cameraOptions = [DEFAULT_CAMERA].concat(cameraNames);
-			this.cameraCtrl = this.cameraFolder.add(this.state, 'camera', cameraOptions);
-			this.cameraCtrl.onChange((name) => this.setCamera(name));
-		}
-
-		if (morphMeshes.length) {
-			this.morphFolder.domElement.style.display = '';
-			morphMeshes.forEach((mesh) => {
-				if (mesh.morphTargetInfluences.length) {
-					const nameCtrl = this.morphFolder.add(
-						{ name: mesh.name || 'Untitled' },
-						'name',
-					);
-					this.morphCtrls.push(nameCtrl);
-				}
-				for (let i = 0; i < mesh.morphTargetInfluences.length; i++) {
-					const ctrl = this.morphFolder
-						.add(mesh.morphTargetInfluences, i, 0, 1, 0.01)
-						.listen();
-					Object.keys(mesh.morphTargetDictionary).forEach((key) => {
-						if (key && mesh.morphTargetDictionary[key] === i) ctrl.name(key);
-					});
-					this.morphCtrls.push(ctrl);
-				}
-			});
-		}
-
-		if (this.clips.length) {
-			this.animFolder.domElement.style.display = '';
-			const actionStates = (this.state.actionStates = {});
-			this.clips.forEach((clip, clipIndex) => {
-				clip.name = `${clipIndex + 1}. ${clip.name}`;
-
-				// Autoplay the first clip.
-				let action;
-				if (clipIndex === 0) {
-					actionStates[clip.name] = true;
-					action = this.mixer.clipAction(clip);
-					action.play();
-				} else {
-					actionStates[clip.name] = false;
-				}
-
-				// Play other clips when enabled.
-				const ctrl = this.animFolder.add(actionStates, clip.name).listen();
-				ctrl.onChange((playAnimation) => {
-					action = action || this.mixer.clipAction(clip);
-					action.setEffectiveTimeScale(1);
-					playAnimation ? action.play() : action.stop();
-				});
-				this.animCtrls.push(ctrl);
-			});
-		}
+		this.axesDiv.style.display = 'none';
 	}
 
 	clear() {
@@ -682,6 +767,8 @@ export class Viewer {
 
 		// dispose geometry
 		this.content.traverse((node) => {
+			if (node.skeleton) node.skeleton.dispose();
+			if (node.customDepthMaterial) node.customDepthMaterial.dispose();
 			if (!node.geometry) return;
 
 			node.geometry.dispose();
@@ -694,25 +781,35 @@ export class Viewer {
 					material[key].dispose();
 				}
 			}
+			material.dispose();
+		});
+		this.content = null;
+	}
+}
+
+/** Solid parts cast shadows. Glass does not, and cut-outs cast the shape of their texture. */
+function prepareShadows(mesh) {
+	const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+	const [material] = materials;
+	mesh.receiveShadow = true;
+	mesh.castShadow = !(
+		material.transmission > 0 ||
+		(material.transparent && material.opacity < 0.5)
+	);
+	if (mesh.castShadow && material.transparent && material.map) {
+		mesh.customDepthMaterial = new MeshDepthMaterial({
+			depthPacking: RGBADepthPacking,
+			map: material.map,
+			alphaTest: 0.5,
+			side: material.side,
 		});
 	}
 }
 
-function traverseMaterials(object, callback) {
+export function traverseMaterials(object, callback) {
 	object.traverse((node) => {
 		if (!node.geometry) return;
 		const materials = Array.isArray(node.material) ? node.material : [node.material];
 		materials.forEach(callback);
 	});
-}
-
-// https://stackoverflow.com/a/9039885/1314762
-function isIOS() {
-	return (
-		['iPad Simulator', 'iPhone Simulator', 'iPod Simulator', 'iPad', 'iPhone', 'iPod'].includes(
-			navigator.platform,
-		) ||
-		// iPad on iOS 13 detection
-		(navigator.userAgent.includes('Mac') && 'ontouchend' in document)
-	);
 }

@@ -1,39 +1,43 @@
 {
+	"name": "model-lighter",
 	"private": true,
-	"version": "1.5.1",
-	"description": "Preview glTF models using three.js and a drag-and-drop interface.",
-	"author": "Don McCurdy <dm@donmccurdy.com> (https://www.donmccurdy.com)",
+	"type": "module",
+	"version": "2.0.0",
+	"description": "Light glTF models, render high-resolution images and make camera animations, entirely in the browser.",
+	"author": "DukyyMan (https://github.com/DukyyMan)",
+	"contributors": [
+		"Don McCurdy <dm@donmccurdy.com> (https://www.donmccurdy.com)"
+	],
 	"license": "MIT",
-	"main": "public/app.js",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/DukyyMan/Model-Lighter.git"
+	},
+	"bugs": "https://github.com/DukyyMan/Model-Lighter/issues",
 	"browserslist": [
 		">1%",
 		"not dead"
 	],
-	"staticFiles": {
-		"staticPath": [
-			{
-				"staticPath": "assets",
-				"staticOutDir": "assets"
-			}
-		]
-	},
 	"scripts": {
 		"dev": "vite --port 3000",
 		"build": "vite build",
+		"preview": "vite preview --port 3000",
 		"clean": "rm -rf dist/* || true",
-		"test": "node test/gen_test.js",
+		"test": "node --test \"test/unit/*.test.js\"",
+		"test:browser": "node --test --test-concurrency=1 \"test/browser/*.test.js\"",
 		"deploy": "npm run build && vercel --local-config vercel.json --prod",
 		"postversion": "git push && git push --tags"
 	},
 	"dependencies": {
-		"dat.gui": "^0.7.9",
 		"gltf-validator": "^2.0.0-dev.3.10",
+		"mediabunny": "^1.66.8",
 		"query-string": "^8.1.0",
 		"simple-dropzone": "^0.8.3",
 		"three": "^0.176.0",
 		"vhtml": "^2.2.0"
 	},
 	"devDependencies": {
+		"playwright-core": "^1.66.1",
 		"prettier": "^3.2.5",
 		"vite": "^6.4.5"
 	}

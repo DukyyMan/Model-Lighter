@@ -27,10 +27,12 @@ export function ValidatorToggle({ issues, reportError }) {
 
 	return (
 		<div className={`report-toggle ${levelClassName}`}>
-			<div class="report-toggle-text">{message}</div>
-			<div class="report-toggle-close" aria-label="Hide">
+			<button type="button" class="report-toggle-text">
+				{message}
+			</button>
+			<button type="button" class="report-toggle-close" aria-label="Hide">
 				&times;
-			</div>
+			</button>
 		</div>
 	);
 }
