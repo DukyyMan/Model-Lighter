@@ -33,6 +33,7 @@ import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 
 import { environments } from './environments.js';
+import { alignLoops, bindTracksByNode, clipsToStart } from './model-clips.js';
 import { Backdrop } from './studio/backdrop.js';
 import { LightingRig } from './studio/lighting-rig.js';
 import { RenderPipeline } from './studio/pipeline.js';
@@ -268,7 +269,8 @@ export class Viewer {
 				.setCrossOrigin('anonymous')
 				.setDRACOLoader(DRACO_LOADER)
 				.setKTX2Loader(KTX2_LOADER.detectSupport(this.renderer))
-				.setMeshoptDecoder(MeshoptDecoder);
+				.setMeshoptDecoder(MeshoptDecoder)
+				.register(bindTracksByNode);
 
 			const cleanup = () => blobURLs.forEach((url) => URL.revokeObjectURL(url));
 
@@ -414,10 +416,12 @@ export class Viewer {
 
 		this.mixer = new AnimationMixer(this.content);
 		this.mixer.timeScale = this.state.playbackSpeed;
+		// Autoplay the first clip, with any others that move the rest of the same model.
+		const start = clipsToStart(clips);
+		alignLoops(start);
 		clips.forEach((clip, i) => {
 			clip.name = `${i + 1}. ${clip.name}`;
-			// Autoplay the first clip.
-			this.setClipPlaying(clip, i === 0);
+			this.setClipPlaying(clip, start.includes(clip));
 		});
 	}
 
@@ -442,6 +446,24 @@ export class Viewer {
 		if (!this.mixer) return;
 		this.mixer.setTime(time);
 		this.rig.invalidateShadows();
+	}
+
+	/**
+	 * Remembers where every clip is. Returns a function that puts the model back
+	 * there, or as many seconds later as it is given.
+	 */
+	holdModelTime() {
+		const { mixer } = this;
+		if (!mixer) return () => {};
+		const { time } = mixer;
+		const actions = this.clips.map((clip) => mixer.clipAction(clip));
+		const times = actions.map((action) => action.time);
+		return (seconds = 0) => {
+			mixer.time = time;
+			actions.forEach((action, i) => (action.time = times[i]));
+			mixer.update(seconds);
+			this.rig.invalidateShadows();
+		};
 	}
 
 	/** Lists the cameras and morph targets that the file provides. */
