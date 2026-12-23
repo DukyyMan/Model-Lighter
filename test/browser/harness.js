@@ -16,7 +16,7 @@ export async function start() {
 		server: { port: 0, host: '127.0.0.1' },
 	});
 	await server.listen();
-	const url = `http://127.0.0.1:${server.httpServer.address().port}/`;
+	const url = `http://127.0.0.1:${server.httpServer.address().port}${server.config.base}`;
 	const { CHROME_PATH } = process.env;
 	if (CHROME_PATH && !existsSync(CHROME_PATH)) throw new Error(`No browser at ${CHROME_PATH}`);
 	const browser = await chromium.launch({

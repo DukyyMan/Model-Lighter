@@ -19,8 +19,10 @@ function decoders() {
 	return {
 		name: 'three-decoders',
 		configureServer(server) {
+			const { base } = server.config;
 			server.middlewares.use((req, res, next) => {
-				const source = DECODERS[req.url.split('?')[0].slice(1)];
+				const path = req.url.split('?')[0];
+				const source = path.startsWith(base) && DECODERS[path.slice(base.length)];
 				if (!source) return next();
 				res.setHeader(
 					'Content-Type',
@@ -42,7 +44,7 @@ function decoders() {
 }
 
 export default defineConfig({
-	base: './', // Works at a domain root and in a subfolder, such as GitHub Pages.
+	base: '/Model-Lighter/', // The GitHub Pages address. Elsewhere, build with --base=./
 	plugins: [decoders()],
 	build: { target: 'es2022', chunkSizeWarningLimit: 1500 },
 });

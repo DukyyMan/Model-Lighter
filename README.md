@@ -23,15 +23,19 @@ Needs [Node.js](https://nodejs.org/) 22 or later.
 git clone https://github.com/DukyyMan/Model-Lighter.git
 cd Model-Lighter
 npm install
-npm run dev        # http://localhost:3000
+npm run dev        # http://localhost:3000/Model-Lighter/
 ```
 
-Build the static site into `dist/`, which any web host can serve, also from a subfolder:
+Build the static site into `dist/`:
 
 ```sh
 npm run build
-npm run preview
+npm run preview    # http://localhost:3000/Model-Lighter/
 ```
+
+The build is made for GitHub Pages, where the site is in the folder `/Model-Lighter/`. If you rename the repository, change `base` in `vite.config.js`. For any other web host, at a domain root or in a subfolder, use `npm run build -- --base=./`.
+
+Every push to `main` is built and published by [`deploy.yml`](.github/workflows/deploy.yml). This needs **Settings → Pages → Source** set to **GitHub Actions** once.
 
 ## Use
 
@@ -103,7 +107,7 @@ Options go in the hash of the address:
 
 | Option           | Example                  | Effect                                   |
 | ---------------- | ------------------------ | ---------------------------------------- |
-| `model`          | `#model=/chair.glb`      | Opens a model from a URL that allows it  |
+| `model`          | `#model=chair.glb`       | Opens a model from a URL that allows it  |
 | `kiosk`          | `#kiosk=1`               | Shows only the model                     |
 | `cameraPosition` | `#cameraPosition=0,1,4`  | First camera position                    |
 | `preset`         | `#preset=assetgenerator` | Look of the Khronos glTF Asset Generator |
