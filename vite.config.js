@@ -44,7 +44,7 @@ function decoders() {
 }
 
 export default defineConfig({
-	base: '/Model-Lighter/', // The GitHub Pages address. Elsewhere, build with --base=./
+	base: '/GlowUp/', // The GitHub Pages address. Elsewhere, build with --base=./
 	plugins: [decoders()],
 	build: { target: 'es2022', chunkSizeWarningLimit: 1500 },
 });
