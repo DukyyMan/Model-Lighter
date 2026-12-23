@@ -9,7 +9,7 @@ const FACES = [
 	[0, 0, -1],
 ];
 
-function boxGeometry() {
+export function boxGeometry() {
 	const positions = [];
 	const normals = [];
 	const indices = [];
@@ -113,8 +113,9 @@ export function createModel({ animated = false } = {}) {
 const pad = (buffer, fill) =>
 	Buffer.concat([buffer, Buffer.alloc((4 - (buffer.length % 4)) % 4, fill)]);
 
-export function createGLB(options) {
-	const { json, bin } = createModel(options);
+export const createGLB = (options) => packGLB(createModel(options));
+
+export function packGLB({ json, bin }) {
 	const parts = [
 		[0x4e4f534a, pad(Buffer.from(JSON.stringify(json)), ' ')],
 		[0x004e4942, pad(bin, 0)],

@@ -404,7 +404,7 @@ export class Studio {
 		player.pause();
 		const { time } = player;
 		const pose = viewer.getPose();
-		const modelTime = viewer.mixer?.time;
+		const resumeModel = viewer.holdModelTime();
 		try {
 			return await renderVideo(viewer, {
 				width,
@@ -419,14 +419,12 @@ export class Studio {
 				onProgress,
 				setTime: (t) => {
 					// Unlinked models still have to move by exactly one frame at a time.
-					if (!animation.syncModel && modelTime !== undefined) {
-						viewer.setModelTime(modelTime + t);
-					}
+					if (!animation.syncModel) resumeModel(t);
 					player.applyPose(t);
 				},
 			});
 		} finally {
-			if (modelTime !== undefined) viewer.setModelTime(modelTime);
+			resumeModel();
 			viewer.setPose(pose);
 			player.time = time;
 			this.emit('player');
