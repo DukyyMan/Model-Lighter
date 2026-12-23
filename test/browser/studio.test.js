@@ -526,8 +526,9 @@ describe('video', () => {
 			await reader.goto(`${app.url}favicon.ico`);
 		}
 		return reader.evaluate(async (base64) => {
-			const { ALL_FORMATS, BlobSource, Input, VideoSampleSink } =
-				await import('/@id/mediabunny');
+			const { ALL_FORMATS, BlobSource, Input, VideoSampleSink } = await import(
+				new URL('@id/mediabunny', document.baseURI).href
+			);
 			const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
 			const input = new Input({
 				source: new BlobSource(new Blob([bytes])),
