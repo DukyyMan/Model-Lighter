@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import {
 	VERTICES,
+	createBlockbenchCharacter,
 	createLooseCharacter,
 	createRiggedCharacter,
 	expectedParts,
@@ -15,6 +16,9 @@ const CHARACTERS = {
 	'jointed, with one clip': createRiggedCharacter(),
 	'jointed, with numbered names': createRiggedCharacter({ numbered: true }),
 	'skinned, with numbered names': createRiggedCharacter({ numbered: true, skinned: true }),
+	'Blockbench armature': createBlockbenchCharacter(),
+	'Blockbench armature, grouped': createBlockbenchCharacter({ grouped: true }),
+	'Blockbench armature, just grouped': createBlockbenchCharacter({ grouped: true, stale: true }),
 };
 const FPS = 24;
 
@@ -26,7 +30,7 @@ before(async () => {
 	await page.evaluate((vertices) => {
 		const { studio, VIEWER, THREE } = window;
 		const { viewer } = studio;
-		/** Where vertices of each mesh are drawn, relative to the model, by glTF node. */
+		/** Where vertices of each block are drawn, relative to the model, by glTF node. */
 		window.drawnParts = () => {
 			viewer.scene.updateMatrixWorld();
 			const inverse = viewer.content.matrixWorld.clone().invert();
@@ -34,13 +38,19 @@ before(async () => {
 			VIEWER.json.parser.associations.forEach((indices, object) => {
 				if (indices?.nodes === undefined || !object.isMesh) return;
 				object.skeleton?.update();
-				parts[indices.nodes] = vertices.map((i) =>
-					object
-						.getVertexPosition(i, new THREE.Vector3())
-						.applyMatrix4(object.matrixWorld)
-						.applyMatrix4(inverse)
-						.toArray(),
-				);
+				const { count } = object.geometry.attributes.position;
+				parts[indices.nodes] = [];
+				for (let block = 0; block < count; block += 24) {
+					parts[indices.nodes].push(
+						vertices.map((i) =>
+							object
+								.getVertexPosition(block + i, new THREE.Vector3())
+								.applyMatrix4(object.matrixWorld)
+								.applyMatrix4(inverse)
+								.toArray(),
+						),
+					);
+				}
 			});
 			return { time: viewer.mixer?.time || 0, parts };
 		};
@@ -67,17 +77,19 @@ const hierarchy = () => page.evaluate(() => window.hierarchy());
 const seek = (time) => page.evaluate((t) => window.studio.player.seek(t), time);
 
 function assertAssembled(model, { time, parts }, when) {
-	const expected = expectedParts(model, time);
-	assert.deepEqual(Object.keys(parts), Object.keys(expected));
-	for (const [node, points] of Object.entries(expected)) {
+	const { intended = model } = model;
+	const drawn = Object.values(parts).flat();
+	const expected = Object.entries(expectedParts(intended, time));
+	assert.equal(drawn.length, expected.length);
+	expected.forEach(([node, points], part) => {
 		const gap = Math.max(
-			...points.flatMap((p, i) => p.map((v, k) => Math.abs(v - parts[node][i][k]))),
+			...points.flatMap((p, i) => p.map((v, k) => Math.abs(v - drawn[part][i][k]))),
 		);
 		assert.ok(
 			gap < 1e-3,
-			`${when}: “${model.json.nodes[node].name}” is off by ${gap.toFixed(3)}`,
+			`${when}: “${intended.json.nodes[node].name}” is off by ${gap.toFixed(3)}`,
 		);
-	}
+	});
 }
 
 const open = (model) =>

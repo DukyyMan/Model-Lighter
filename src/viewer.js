@@ -33,6 +33,7 @@ import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 
 import { environments } from './environments.js';
+import { repairBlockbench } from './blockbench.js';
 import { alignLoops, bindTracksByNode, clipsToStart } from './model-clips.js';
 import { Backdrop } from './studio/backdrop.js';
 import { LightingRig } from './studio/lighting-rig.js';
@@ -270,7 +271,8 @@ export class Viewer {
 				.setDRACOLoader(DRACO_LOADER)
 				.setKTX2Loader(KTX2_LOADER.detectSupport(this.renderer))
 				.setMeshoptDecoder(MeshoptDecoder)
-				.register(bindTracksByNode);
+				.register(bindTracksByNode)
+				.register(repairBlockbench);
 
 			const cleanup = () => blobURLs.forEach((url) => URL.revokeObjectURL(url));
 
